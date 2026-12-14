@@ -1262,31 +1262,35 @@
       .bottom-nav-track {
         position: relative;
         display: grid;
-        grid-template-columns: repeat(5, 1fr);
+        grid-template-columns: repeat(5, minmax(0, 1fr));
         align-items: center;
       }
 
       .nav-pill-indicator {
         position: absolute;
-        top: 0;
-        bottom: 0;
         left: 0;
-        width: 20%;
+        top: 0;
+        width: 0;
+        height: 0;
         background: rgba(20, 89, 74, 0.14);
+        box-shadow: inset 0 0 0 1px rgba(20, 89, 74, 0.16);
         border-radius: 18px;
-        transition: transform 300ms cubic-bezier(0.4, 0, 0.2, 1), background-color 300ms ease;
+        opacity: 0;
+        transform: translate3d(0, 0, 0) scale(0.9);
+        will-change: transform, width;
+        transition: transform 450ms cubic-bezier(0.22, 1, 0.36, 1), width 450ms cubic-bezier(0.22, 1, 0.36, 1), opacity 250ms ease;
         pointer-events: none;
       }
 
-      .nav-pill-indicator.saffron-active {
-        background: rgba(200, 120, 42, 0.18);
+      .nav-pill-indicator.on {
+        opacity: 1;
       }
 
       .bottom-nav-item {
         position: relative;
         z-index: 1;
         min-height: 52px;
-        min-width: 44px;
+        min-width: 0;
         display: flex;
         flex-direction: column;
         align-items: center;
@@ -1302,15 +1306,22 @@
       }
 
       .bottom-nav-item svg {
-        transition: transform 280ms cubic-bezier(0.4, 0, 0.2, 1);
+        transition: transform 380ms cubic-bezier(0.22, 1, 0.36, 1);
       }
 
       .bottom-nav-item.active {
         color: var(--emerald);
       }
 
+      .bottom-nav-item span[data-i18n] {
+        max-width: 100%;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
       .bottom-nav-item.active svg {
-        transform: scale(1.12);
+        transform: translateY(-2px);
       }
 
       .bottom-nav-item.book-tab {
@@ -1499,6 +1510,21 @@
         opacity: 1;
         transform: none;
       }
+    }
+
+    /* =====================================================================
+       MOBILE OVERFLOW FIX: nothing may be wider than the phone screen
+       ===================================================================== */
+    html, body { max-width: 100%; overflow-x: hidden; }
+    @supports (overflow-x: clip) {
+      html, body { overflow-x: clip; }
+    }
+    .cal-weekdays, .cal-days { grid-template-columns: repeat(7, minmax(0, 1fr)); }
+    @media (max-width: 480px) {
+      .cal-box { padding: 14px; }
+      .cal-weekdays, .cal-days { gap: 4px; }
+      .cal-day { aspect-ratio: auto; height: 42px; min-height: 42px; }
+      .unit-tabs { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
     }
   </style>
 </head>
@@ -3958,81 +3984,114 @@
     });
 
     /* --------------------------------------------------------------------------
-       10. MOBILE BOTTOM NAV (PILL GLIDE, RIPPLE, SCROLL-SPY, AUTO-HIDE)
+       10. MOBILE BOTTOM NAV (PILL GLIDE, RIPPLE, SCROLL-SPY)
        -------------------------------------------------------------------------- */
     const bottomNav = document.getElementById("mobileBottomNav");
-    const pillIndicator = document.getElementById("navPillIndicator");
-    const bottomNavItems = Array.from(document.querySelectorAll(".bottom-nav-item"));
 
-    function setActiveBottomTab(index) {
-      bottomNavItems.forEach((item, idx) => {
-        const active = idx === index;
-        item.classList.toggle("active", active);
-        if (active) {
-          item.setAttribute("aria-current", "page");
-        } else {
-          item.removeAttribute("aria-current");
-        }
+    /* NAV KIT: sliding pill, scroll-spy and smooth anchored scrolling */
+    (function (cfg) {
+      var nav = document.querySelector(cfg.nav);
+      if (!nav) return;
+      var track = cfg.track ? nav.querySelector(cfg.track) : nav;
+      var pill = nav.querySelector(cfg.pill);
+      if (!pill || !track) return;
+      var items = [];
+      Array.prototype.forEach.call(nav.querySelectorAll(cfg.tab), function (a) {
+        var id = cfg.target(a);
+        var sec = id ? document.getElementById(id) : null;
+        if (sec) items.push({ a: a, id: id, sec: sec });
       });
-      pillIndicator.style.transform = `translateX(${index * 100}%)`;
-      pillIndicator.classList.toggle("saffron-active", index === 4);
-    }
+      var active = null, ticking = false, lockUntil = 0, lockTimer = 0;
+      function reduce() { return window.matchMedia("(prefers-reduced-motion: reduce)").matches; }
 
-    bottomNavItems.forEach((item, idx) => {
+      /* put the pill behind a tab; the first reveal snaps into place instead of sliding in from the corner */
+      function place() {
+        if (!active) { pill.classList.remove("on"); return; }
+        var tr = track.getBoundingClientRect(), r = active.getBoundingClientRect();
+        if (!r.width) return;
+        var x = r.left - tr.left, y = r.top - tr.top;
+        function apply() {
+          pill.style.width = r.width + "px";
+          pill.style.height = r.height + "px";
+          pill.style.transform = "translate3d(" + x + "px," + y + "px,0) scale(1)";
+        }
+        if (!pill.classList.contains("on")) {
+          pill.style.transition = "none"; apply(); void pill.offsetWidth;
+          pill.style.transition = ""; pill.classList.add("on");
+        } else apply();
+      }
+      function setActive(a) {
+        if (a === active) return;
+        active = a;
+        items.forEach(function (it) {
+          var on = it.a === a;
+          it.a.classList.toggle("active", on);
+          if (on) it.a.setAttribute("aria-current", "page"); else it.a.removeAttribute("aria-current");
+        });
+        place();
+      }
+      /* the section under the reading line is active; none (a section without a tab) hides the pill */
+      function spy() {
+        ticking = false;
+        if (performance.now() < lockUntil) return;
+        var line = window.innerHeight * 0.4, cur = null;
+        for (var i = 0; i < items.length; i++) {
+          var r = items[i].sec.getBoundingClientRect();
+          if (r.top <= line && r.bottom > line) { cur = items[i].a; break; }
+        }
+        setActive(cur);
+      }
+      function onScroll() { if (!ticking) { ticking = true; requestAnimationFrame(spy); } }
+      window.addEventListener("scroll", onScroll, { passive: true });
+      window.addEventListener("resize", function () { place(); onScroll(); });
+      window.addEventListener("orientationchange", function () { setTimeout(function () { place(); onScroll(); }, 250); });
+      if (document.fonts && document.fonts.ready) document.fonts.ready.then(place);
+      if ("ResizeObserver" in window) new ResizeObserver(place).observe(nav);
+
+      /* the sticky header covers the top of the screen, so the heading must land just below it */
+      function offset() {
+        var h = document.querySelector(cfg.header);
+        var b = h ? h.getBoundingClientRect().bottom : 0;
+        return Math.max(0, b) + 12;
+      }
+      function release() { lockUntil = 0; clearTimeout(lockTimer); spy(); }
+      nav.addEventListener("click", function (e) {
+        var a = e.target.closest(cfg.tab);
+        if (!a || !nav.contains(a)) return;
+        var id = cfg.target(a);
+        var sec = id ? document.getElementById(id) : null;
+        if (!sec) return;                      /* action tabs (Book) keep the site's own handler */
+        e.preventDefault(); e.stopPropagation();
+        setActive(a);                          /* move the pill now, don't wait for the scroll */
+        lockUntil = performance.now() + 1200;  /* stop the spy fighting the smooth scroll */
+        clearTimeout(lockTimer); lockTimer = setTimeout(release, 1250);
+        var y = id === cfg.top ? 0 : Math.max(0, sec.getBoundingClientRect().top + window.scrollY - offset());
+        window.scrollTo({ top: y, behavior: reduce() ? "auto" : "smooth" });
+      });
+      /* a finger or wheel takes over from the animated scroll immediately */
+      ["wheel", "touchstart"].forEach(function (t) {
+        window.addEventListener(t, function () { if (lockUntil) release(); }, { passive: true });
+      });
+      if ("onscrollend" in window) window.addEventListener("scrollend", function () { if (lockUntil) release(); });
+      spy();
+    })({ nav: "#mobileBottomNav", track: ".bottom-nav-track", pill: "#navPillIndicator", tab: ".bottom-nav-item", target: function (a) { return a.getAttribute("data-target"); }, header: ".site-header", top: "home" });
+
+    // Soft ripple feedback + Book action
+    document.querySelectorAll(".bottom-nav-item").forEach(item => {
       item.addEventListener("click", e => {
-        // Soft ripple feedback
         const rect = item.getBoundingClientRect();
         const ripple = document.createElement("span");
-        ripple.className = "nav-ripple";
         const size = Math.max(rect.width, rect.height);
+        ripple.className = "nav-ripple";
         ripple.style.width = ripple.style.height = `${size}px`;
         ripple.style.left = `${(e.clientX || rect.left + rect.width / 2) - rect.left - size / 2}px`;
         ripple.style.top = `${(e.clientY || rect.top + rect.height / 2) - rect.top - size / 2}px`;
         item.appendChild(ripple);
         setTimeout(() => ripple.remove(), 520);
 
-        setActiveBottomTab(idx);
-
-        if (item.dataset.action === "book") {
-          openBookingModal();
-        } else if (item.dataset.target) {
-          const targetEl = document.getElementById(item.dataset.target);
-          if (targetEl) targetEl.scrollIntoView({ behavior: "smooth" });
-        }
+        if (item.dataset.action === "book") openBookingModal();
       });
     });
-
-    // Scroll-spy with IntersectionObserver
-    const spySections = ["home", "availability", "stays", "facilities"];
-    const spyObserver = new IntersectionObserver(entries => {
-      entries.forEach(entry => {
-        if (entry.isIntersecting) {
-          const idx = spySections.indexOf(entry.target.id);
-          if (idx !== -1) setActiveBottomTab(idx);
-        }
-      });
-    }, { rootMargin: "-35% 0px -50% 0px", threshold: 0.05 });
-
-    spySections.forEach(id => {
-      const el = document.getElementById(id);
-      if (el) spyObserver.observe(el);
-    });
-
-    // Slide down on scroll down, return on scroll up
-    let lastScrollY = window.scrollY;
-    window.addEventListener("scroll", () => {
-      const currentY = window.scrollY;
-      if (isAnyOverlayOpen()) {
-        bottomNav.classList.add("nav-hidden");
-        return;
-      }
-      if (currentY > lastScrollY + 12 && currentY > 140) {
-        bottomNav.classList.add("nav-hidden");
-      } else if (currentY < lastScrollY - 8 || currentY <= 80) {
-        bottomNav.classList.remove("nav-hidden");
-      }
-      lastScrollY = currentY;
-    }, { passive: true });
 
     function isAnyOverlayOpen() {
       return (
